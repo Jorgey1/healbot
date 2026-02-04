@@ -2,3 +2,12 @@ __pycache__
 **/__pycache__
 *.db
 **/*.db
+
+# Environment variables - NEVER commit secrets
+.env
+.env.local
+.env.*.local
+
+# IDE
+.vscode/
+.idea/

@@ -4,42 +4,63 @@ from time import sleep
 
 from healbot.data_models import ModelPayload
 from healbot.utils import clean_json
+from healbot.config import get_config
 
 
-# TODO: move to config file
-project_id = "d3724316f161-4d3e-ba20-5bf617b83967"
-authorization_token = f"d3724316f161-4d3e-ba20-5bf617b83967:sk-YWE1MTQxOWYtN2Y2Yi00OGE4LTkxYWEtNWU2NTJmOTdjOTQw"
-region = "f1db6c"
-base_url = f"https://api-{region}.stack.tryrelevance.com/latest"
-headers = {
-    "Authorization": authorization_token,
-}
+def _get_headers() -> dict:
+    """Get authorization headers for API requests."""
+    config = get_config()
+    return {"Authorization": config.relevance_authorization_token}
 
 
-def get_agent_response(agent_id: str, prompt: str) -> str:
+def _get_base_url() -> str:
+    """Get the base URL for API requests."""
+    return get_config().relevance_base_url
+
+
+def get_agent_response(agent_id: str, prompt: str, max_retries: int = 60) -> str:
     """
     Get text response from Relevance.ai agent.
-    """
 
-    # start conversation with agent
+    Args:
+        agent_id: The ID of the agent to query
+        prompt: The prompt to send to the agent
+        max_retries: Maximum number of polling attempts (default 60 = ~60 seconds)
+
+    Returns:
+        The agent's response content
+
+    Raises:
+        TimeoutError: If the agent doesn't respond within max_retries attempts
+        requests.RequestException: If API requests fail
+    """
+    base_url = _get_base_url()
+    headers = _get_headers()
+
+    # Start conversation with agent
     trigger_response = requests.post(
         base_url + "/agents/trigger",
         headers=headers,
         json={"message": {"role": "user", "content": prompt}, "agent_id": agent_id},
+        timeout=30,
     )
+    trigger_response.raise_for_status()
 
     job = trigger_response.json()
-
     conversation_id = job["conversation_id"]
 
     role = None
     content = None
+    retries = 0
 
-    while not role == "agent" or content is None:
+    while (role != "agent" or content is None) and retries < max_retries:
         sleep(1)
-        print("Waiting for agent message")
+        retries += 1
 
-        # Send the POST request
+        config = get_config()
+        if config.debug_mode:
+            print(f"Waiting for agent message (attempt {retries}/{max_retries})")
+
         response = requests.post(
             base_url + "/knowledge/list",
             headers=headers,
@@ -48,18 +69,20 @@ def get_agent_response(agent_id: str, prompt: str) -> str:
                 "filters": [],
                 "sort": [{"insert_date_": "desc"}],
             },
+            timeout=30,
         )
+        response.raise_for_status()
 
-        # import pdb
+        conversation_messages = response.json().get("results", [])
+        if not conversation_messages:
+            continue
 
-        # pdb.set_trace()
-
-        conversation_messages = response.json()["results"]
-
-        message = conversation_messages[0]["data"]["message"]
-
+        message = conversation_messages[0].get("data", {}).get("message", {})
         role = message.get("role")
         content = message.get("content")
+
+    if content is None:
+        raise TimeoutError(f"Agent did not respond within {max_retries} seconds")
 
     return content
 

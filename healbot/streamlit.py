@@ -1,6 +1,4 @@
 import streamlit as st
-from typing import Optional
-from pydantic import BaseModel
 import random
 import json
 
@@ -12,28 +10,88 @@ from healbot.database import (
     enter_data_into_database,
     retrieve_most_recent_data,
 )
+from healbot.config import get_config
+from healbot.ui_components import show_medical_disclaimer, show_footer, show_page_header
+from healbot.legal_pages import terms_of_service_page, privacy_policy_page
+from healbot.auth import (
+    create_users_table,
+    login_page,
+    is_authenticated,
+    get_current_user,
+    logout,
+    get_user_consent,
+    update_consent,
+)
 
-# Importing external functions (assuming they are defined in another module)
-# from external_module import generate_recovery_plan_info, ModelPayload, PatientBiomarkers
 
-AGENT_ID = "a4dcef11-857a-48aa-ba91-95a3df092226"
-
-
-class PatientCheckup(BaseModel):
-    current_mental_wellness: Optional[int] = None  # score from 1 to 10
-    current_physical_wellness: Optional[int] = None  # score from 1 to 10
-    current_pain_level: Optional[int] = None  # score from 1 to 10
-    other_feedback: Optional[str] = None
+def get_db_connection():
+    """Get or create database connection."""
+    config = get_config()
+    conn = create_connection(config.database_path)
+    create_table(conn)
+    create_users_table(conn)
+    return conn
 
 
-class PreviousDayFeedback(BaseModel):
-    previous_day_exercise_rating: Optional[int] = None  # score from 1 to 10
-    previous_day_exercises: Optional[dict] = None
-    other_feedback: Optional[str] = None
+def consent_page(conn):
+    """Display the consent collection page."""
+    show_page_header("Terms and Consent", show_disclaimer=False)
+
+    st.markdown("""
+    ## Before You Begin
+
+    Please review and accept our Terms of Service and Privacy Policy to continue using HealBot.
+    """)
+
+    st.markdown("### Terms of Service")
+    with st.expander("View Terms of Service"):
+        st.markdown("""
+        By using HealBot, you acknowledge that:
+        - This is an AI-powered tool for informational purposes only
+        - It is NOT a substitute for professional medical advice
+        - You will consult your healthcare provider before following any recommendations
+        - You use this service at your own risk
+
+        [Read full Terms of Service](?page=terms)
+        """)
+
+    terms_accepted = st.checkbox("I have read and agree to the Terms of Service")
+
+    st.markdown("### Privacy Policy")
+    with st.expander("View Privacy Policy Summary"):
+        st.markdown("""
+        We collect:
+        - Surgery and health information you provide
+        - Daily wellness metrics and feedback
+
+        We use this data to:
+        - Generate personalized rehabilitation plans
+        - Track your recovery progress
+
+        [Read full Privacy Policy](?page=privacy)
+        """)
+
+    privacy_accepted = st.checkbox("I have read and agree to the Privacy Policy")
+
+    st.markdown("### Medical Acknowledgment")
+    medical_ack = st.checkbox(
+        "I understand that HealBot provides AI-generated guidance and is NOT a substitute "
+        "for professional medical advice. I will consult my healthcare provider before "
+        "following any exercise recommendations."
+    )
+
+    if st.button("Continue", disabled=not (terms_accepted and privacy_accepted and medical_ack)):
+        user = get_current_user()
+        if user:
+            update_consent(conn, user.user_id, terms_accepted, privacy_accepted)
+            st.session_state.page = "surgery_info"
+            st.rerun()
 
 
 # Function to load the main interface
 def load_interface():
+    show_page_header("Your Recovery Plan")
+
     previous_day_activity_steps = random.randint(2000, 10000)
     previous_day_activity_energy_burned = round(random.uniform(1800, 3500), 1)
     sleep_in_bed_duration = round(random.uniform(6.0, 9.0), 1)
@@ -68,11 +126,8 @@ def load_interface():
     if st.session_state.generate_new_data:
         st.session_state.generate_new_data = False
         if not st.session_state.interface_loaded:
-            print(
-                f"UPDATING USING PAYLOAD \n{json.dumps(pload.model_dump(), indent=2)}"
-            )
-            recovery_plan = generate_recovery_plan_info(pload.model_dump(), AGENT_ID)
-            # Place the resource-intensive function here
+            config = get_config()
+            recovery_plan = generate_recovery_plan_info(pload.model_dump(), config.relevance_agent_id)
             st.session_state.interface_loaded = True
         else:
             recovery_plan = {}
@@ -84,9 +139,8 @@ def load_interface():
     rehab_advice = recovery_plan.get("rehab-advice")
     motivation_quote = recovery_plan.get("motivational-quote")
 
-    # remember exercises for next day
+    # Remember exercises for next day
     if rehab_plan_exercises is not None and len(rehab_plan_exercises) > 0:
-        print("REMEMBERING EXERCISES FOR NEXT DAY")
         st.session_state.previous_day_exercises = rehab_plan_exercises
 
     col1, col2, col3 = st.columns([1, 2, 1])
@@ -137,7 +191,8 @@ def load_interface():
 
 # Function to load the feedback page
 def feedback_page():
-    st.header("Good Morning! Let's start your day with a checkup.")
+    show_page_header("Daily Checkup")
+    st.subheader("Good Morning! Let's start your day with a checkup.")
 
     st.subheader("How are you feeling today?")
     current_mental_wellness = st.slider("Current Mental Wellness", 1, 10, 5)
@@ -165,7 +220,8 @@ def feedback_page():
 
 
 def surgery_info_page():
-    st.header("Enter Surgery Information")
+    show_page_header("Surgery Information")
+    st.subheader("Enter Your Surgery Details")
 
     # flag for generating a new recovery plan
     st.session_state.generate_new_data = False
@@ -178,8 +234,7 @@ def surgery_info_page():
     st.session_state.previous_day_exercise_rating = None
     st.session_state.other_feedback_previous_day = None
 
-    if not "previous_day_exercises" in st.session_state:
-        print("INIT EXERCISES")
+    if "previous_day_exercises" not in st.session_state:
         st.session_state.previous_day_exercises = {}
 
     surgery_type = st.text_input("Surgery Type", "Knee Surgery")
@@ -189,7 +244,10 @@ def surgery_info_page():
     surgery_date = st.text_input("Surgery Date", "2024-06-08")
 
     st.session_state.day_count = 1
-    st.session_state.patient_id = "pat-001"
+    # Use authenticated user's ID instead of hardcoded ID
+    user = get_current_user()
+    if user:
+        st.session_state.patient_id = user.user_id
 
     if st.button("Submit Surgery Info"):
         st.session_state.surgery_type = surgery_type
@@ -201,8 +259,19 @@ def surgery_info_page():
 
 
 if __name__ == "__main__":
+    # Configure page
+    st.set_page_config(
+        page_title="HealBot - AI Rehabilitation Assistant",
+        page_icon="🏥",
+        layout="wide"
+    )
+
+    # Initialize database connection
+    conn = get_db_connection()
+
+    # Initialize session state
     if "page" not in st.session_state:
-        st.session_state.page = "surgery_info"
+        st.session_state.page = "login"
 
     if "day_count" not in st.session_state:
         st.session_state.day_count = 1
@@ -210,10 +279,54 @@ if __name__ == "__main__":
     if "interface_loaded" not in st.session_state:
         st.session_state.interface_loaded = False
 
-    if st.session_state.page == "surgery_info":
-        surgery_info_page()
-    elif st.session_state.page == "main":
-        st.session_state.generate_new_data = True
-        load_interface()
-    elif st.session_state.page == "feedback":
-        feedback_page()
+    if "authenticated" not in st.session_state:
+        st.session_state.authenticated = False
+
+    # Check for URL query parameters for legal pages
+    query_params = st.query_params
+    if query_params.get("page") == "terms":
+        st.session_state.page = "terms"
+    elif query_params.get("page") == "privacy":
+        st.session_state.page = "privacy"
+
+    # Show logout button in sidebar if authenticated
+    if is_authenticated():
+        user = get_current_user()
+        with st.sidebar:
+            st.write(f"Logged in as: {user.email}")
+            if st.button("Logout"):
+                logout()
+                st.rerun()
+
+    # Public pages (no auth required)
+    if st.session_state.page == "terms":
+        terms_of_service_page()
+    elif st.session_state.page == "privacy":
+        privacy_policy_page()
+    elif st.session_state.page == "login":
+        login_page(conn)
+    # Protected pages (auth required)
+    elif not is_authenticated():
+        st.session_state.page = "login"
+        st.rerun()
+    else:
+        # Check if user has accepted terms
+        user = get_current_user()
+        terms_ok, privacy_ok = get_user_consent(conn, user.user_id)
+
+        if not (terms_ok and privacy_ok) and st.session_state.page != "consent":
+            st.session_state.page = "consent"
+            st.rerun()
+
+        if st.session_state.page == "consent":
+            consent_page(conn)
+        elif st.session_state.page == "surgery_info":
+            surgery_info_page()
+        elif st.session_state.page == "main":
+            st.session_state.generate_new_data = True
+            load_interface()
+        elif st.session_state.page == "feedback":
+            feedback_page()
+
+    # Show footer on all pages
+    show_footer()

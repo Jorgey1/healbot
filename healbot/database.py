@@ -1,22 +1,26 @@
-import json
+import logging
 import sqlite3
+from typing import Optional
+
 from healbot.data_models import ModelPayload
 from healbot.data_models import PatientBiomarkers, PatientCheckup, PreviousDayFeedback
 
+logger = logging.getLogger(__name__)
 
-# Create connection to SQLite database
-def create_connection(db_file):
-    conn = None
+
+def create_connection(db_file: str) -> Optional[sqlite3.Connection]:
+    """Create connection to SQLite database."""
     try:
-        conn = sqlite3.connect(db_file)
-        print("Connection to SQLite DB successful")
+        conn = sqlite3.connect(db_file, check_same_thread=False)
+        logger.debug("Connection to SQLite DB successful")
+        return conn
     except sqlite3.Error as e:
-        print(f"The error '{e}' occurred")
-    return conn
+        logger.error(f"Database connection error: {e}")
+        raise
 
 
-# Create table if it doesn't exist
-def create_table(conn):
+def create_table(conn: sqlite3.Connection) -> None:
+    """Create patient_data table if it doesn't exist."""
     create_table_query = """
     CREATE TABLE IF NOT EXISTS patient_data (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -31,20 +35,22 @@ def create_table(conn):
         current_mental_wellness INTEGER,
         current_physical_wellness INTEGER,
         current_pain_level INTEGER,
-        previous_day_exercise_rating INTEGER
+        previous_day_exercise_rating INTEGER,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     );
     """
     try:
         cursor = conn.cursor()
         cursor.execute(create_table_query)
         conn.commit()
-        print("Table created successfully")
+        logger.debug("Patient data table created/verified")
     except sqlite3.Error as e:
-        print(f"The error '{e}' occurred")
+        logger.error(f"Table creation error: {e}")
+        raise
 
 
-# Function to insert data into the table
-def enter_data_into_database(conn, patient_id: str, daily_info: ModelPayload) -> None:
+def enter_data_into_database(conn: sqlite3.Connection, patient_id: str, daily_info: ModelPayload) -> None:
+    """Insert patient daily data into the database."""
     data = {
         "patient_id": patient_id,
         "surgery_type": daily_info.surgery_type,
@@ -68,19 +74,23 @@ def enter_data_into_database(conn, patient_id: str, daily_info: ModelPayload) ->
         cursor = conn.cursor()
         cursor.execute(sql, tuple(data.values()))
         conn.commit()
-        print("Data added successfully")
+        logger.debug(f"Data added for patient {patient_id}")
     except sqlite3.Error as e:
-        print(f"The error '{e}' occurred")
+        logger.error(f"Data insertion error: {e}")
+        raise
 
 
 def retrieve_most_recent_data(conn, patient_id: str) -> ModelPayload:
     """
     Find entry with highest value of days_since_surgery.
+
+    Uses parameterized queries to prevent SQL injection.
     """
 
     cursor = conn.cursor()
     cursor.execute(
-        f"SELECT * FROM patient_data WHERE patient_id = '{patient_id}' ORDER BY days_since_surgery DESC LIMIT 1"
+        "SELECT * FROM patient_data WHERE patient_id = ? ORDER BY days_since_surgery DESC LIMIT 1",
+        (patient_id,)
     )
     row = cursor.fetchone()
     if row is None:
@@ -113,60 +123,8 @@ def retrieve_most_recent_data(conn, patient_id: str) -> ModelPayload:
     return daily_info
 
 
-# list all data from table
-def list_all_data(conn):
+def list_all_data(conn: sqlite3.Connection) -> list:
+    """Retrieve all patient data from the database."""
     cursor = conn.cursor()
     cursor.execute("SELECT * FROM patient_data")
-    rows = cursor.fetchall()
-    for row in rows:
-        print(row)
-
-
-# Example usage
-if __name__ == "__main__":
-    # Define the database file
-    db_file = "test_database.db"
-
-    # Create a connection to the database
-    conn = create_connection(db_file)
-
-    # Create the table
-    create_table(conn)
-
-    # Example data
-    biomarkers = PatientBiomarkers(
-        previous_day_activity_steps=5000,
-        previous_day_activity_energy_burned=200.5,
-        sleep_in_bed_duration=8.0,
-    )
-    bod_checkup = PatientCheckup(
-        current_mental_wellness=8,
-        current_physical_wellness=7,
-        current_pain_level=3,
-    )
-    previous_day_feedback = PreviousDayFeedback(
-        previous_day_exercise_rating=9,
-        previous_day_exercises={"exercise_1": "push-ups", "exercise_2": "sit-ups"},
-    )
-    daily_info = ModelPayload(
-        surgery_type="Type A",
-        surgery_name="Appendectomy",
-        surgery_date="2024-01-01",
-        days_since_surgery=10,
-        biomarkers=biomarkers,
-        bod_checkup=bod_checkup,
-        previous_day_feedback=previous_day_feedback,
-    )
-
-    # Add data to the table
-    enter_data_into_database(conn, "patient_001", daily_info)
-
-    last_data = retrieve_most_recent_data(conn, "patient_001")
-
-    # print the data in the table
-    print("Most recent data:", last_data)
-
-    # Close the connection
-    if conn:
-        conn.close()
-        print("The connection is closed")
+    return cursor.fetchall()
